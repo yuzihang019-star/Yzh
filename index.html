@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>弹球游戏</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1220;
+      --panel: #111b31;
+      --accent: #52d1ff;
+      --text: #e7f1ff;
+      --danger: #ff5d73;
+      --ok: #6cf39a;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at 20% 10%, #152648, var(--bg) 55%);
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: var(--text);
+    }
+
+    .wrap {
+      width: min(95vw, 860px);
+      display: grid;
+      gap: 14px;
+      justify-items: center;
+    }
+
+    .hud {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: color-mix(in srgb, var(--panel) 88%, black 12%);
+      border: 1px solid #2c3c61;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    }
+
+    .badge { color: var(--accent); }
+
+    canvas {
+      width: min(95vw, 820px);
+      height: auto;
+      background: linear-gradient(180deg, #0d1730 0%, #0a1326 100%);
+      border: 1px solid #314167;
+      border-radius: 12px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+      touch-action: none;
+    }
+
+    .help {
+      opacity: 0.9;
+      font-size: 0.95rem;
+      text-align: center;
+    }
+
+    .kbd {
+      display: inline-block;
+      min-width: 1.7em;
+      text-align: center;
+      padding: 2px 6px;
+      border-radius: 6px;
+      border: 1px solid #465781;
+      background: #1c2a4b;
+      margin: 0 2px;
+      font-size: 0.85em;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="hud">
+      <span>分数：<span id="score" class="badge">0</span></span>
+      <span>生命：<span id="lives" class="badge">3</span></span>
+      <span>关卡：<span id="level" class="badge">1</span></span>
+    </div>
+    <canvas id="game" width="820" height="520" aria-label="弹球游戏画布"></canvas>
+    <p class="help">
+      操作：<span class="kbd">←</span><span class="kbd">→</span> 或 <span class="kbd">A</span><span class="kbd">D</span> 移动挡板，
+      <span class="kbd">空格</span> 开始 / 暂停，清空所有砖块即可过关。
+    </p>
+  </main>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const levelEl = document.getElementById('level');
+
+    const state = {
+      running: false,
+      gameOver: false,
+      win: false,
+      score: 0,
+      lives: 3,
+      level: 1,
+      maxLevel: 3,
+      keys: new Set(),
+      paddle: {
+        width: 130,
+        height: 14,
+        x: canvas.width / 2 - 65,
+        y: canvas.height - 34,
+        speed: 9,
+      },
+      ball: {
+        x: canvas.width / 2,
+        y: canvas.height - 52,
+        radius: 10,
+        vx: 4,
+        vy: -4,
+        speedScale: 1,
+      },
+      bricks: [],
+      brickCfg: {
+        rows: 5,
+        cols: 10,
+        width: 70,
+        height: 22,
+        gap: 8,
+        top: 54,
+      },
+    };
+
+    function clamp(v, min, max) {
+      return Math.max(min, Math.min(max, v));
+    }
+
+    function updateHud() {
+      scoreEl.textContent = String(state.score);
+      livesEl.textContent = String(state.lives);
+      levelEl.textContent = String(state.level);
+    }
+
+    function initBricks(level = 1) {
+      const { rows, cols, width, height, gap, top } = state.brickCfg;
+      const totalWidth = cols * width + (cols - 1) * gap;
+      const left = (canvas.width - totalWidth) / 2;
+      const hpByLevel = [1, 2, 3];
+      const hpMax = hpByLevel[level - 1] ?? 3;
+      state.bricks = [];
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x = left + c * (width + gap);
+          const y = top + r * (height + gap);
+          const hp = clamp(1 + ((r + c + level) % hpMax), 1, hpMax);
+          state.bricks.push({ x, y, width, height, hp, maxHp: hp, alive: true });
+        }
+      }
+    }
+
+    function resetBallAndPaddle() {
+      state.paddle.x = canvas.width / 2 - state.paddle.width / 2;
+      state.ball.x = canvas.width / 2;
+      state.ball.y = canvas.height - 52;
+      state.ball.vx = (Math.random() > 0.5 ? 1 : -1) * (3.6 + state.level * 0.3);
+      state.ball.vy = -(3.8 + state.level * 0.35);
+      state.ball.speedScale = 1;
+    }
+
+    function resetGame() {
+      state.score = 0;
+      state.lives = 3;
+      state.level = 1;
+      state.gameOver = false;
+      state.win = false;
+      state.running = false;
+      initBricks(state.level);
+      resetBallAndPaddle();
+      updateHud();
+    }
+
+    function drawRoundedRect(x, y, w, h, r = 6) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+
+    function drawPaddle() {
+      const p = state.paddle;
+      const grd = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.height);
+      grd.addColorStop(0, '#88e7ff');
+      grd.addColorStop(1, '#33b5e5');
+      ctx.fillStyle = grd;
+      drawRoundedRect(p.x, p.y, p.width, p.height, 6);
+      ctx.fill();
+    }
+
+    function drawBall() {
+      const b = state.ball;
+      const grd = ctx.createRadialGradient(b.x - 3, b.y - 4, 2, b.x, b.y, b.radius + 2);
+      grd.addColorStop(0, '#ffffff');
+      grd.addColorStop(1, '#67d8ff');
+      ctx.fillStyle = grd;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function brickColor(hp, maxHp) {
+      const palette = [
+        ['#56f0b5', '#1eb177'],
+        ['#ffd36e', '#dd9f1e'],
+        ['#ff8ba7', '#db4d78'],
+      ];
+      return palette[Math.max(0, Math.min(maxHp - 1, hp - 1))] || palette[0];
+    }
+
+    function drawBricks() {
+      for (const brick of state.bricks) {
+        if (!brick.alive) continue;
+        const [c1, c2] = brickColor(brick.hp, brick.maxHp);
+        const grd = ctx.createLinearGradient(brick.x, brick.y, brick.x, brick.y + brick.height);
+        grd.addColorStop(0, c1);
+        grd.addColorStop(1, c2);
+        ctx.fillStyle = grd;
+        drawRoundedRect(brick.x, brick.y, brick.width, brick.height, 5);
+        ctx.fill();
+      }
+    }
+
+    function drawOverlay() {
+      if (!state.running || state.gameOver || state.win) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.fillStyle = '#ecf5ff';
+        ctx.textAlign = 'center';
+        ctx.font = '700 46px "Segoe UI", sans-serif';
+        const title = state.gameOver ? '游戏结束' : state.win ? '你通关了！' : '弹球游戏';
+        ctx.fillText(title, canvas.width / 2, canvas.height / 2 - 20);
+
+        ctx.font = '500 24px "Segoe UI", sans-serif';
+        const hint = state.gameOver || state.win ? '按空格重新开始' : '按空格开始';
+        ctx.fillText(hint, canvas.width / 2, canvas.height / 2 + 28);
+      }
+    }
+
+    function movePaddle() {
+      const p = state.paddle;
+      const left = state.keys.has('ArrowLeft') || state.keys.has('KeyA');
+      const right = state.keys.has('ArrowRight') || state.keys.has('KeyD');
+      if (left) p.x -= p.speed;
+      if (right) p.x += p.speed;
+      p.x = clamp(p.x, 0, canvas.width - p.width);
+    }
+
+    function reflectFromPaddle() {
+      const b = state.ball;
+      const p = state.paddle;
+      if (
+        b.y + b.radius >= p.y &&
+        b.y - b.radius <= p.y + p.height &&
+        b.x >= p.x &&
+        b.x <= p.x + p.width &&
+        b.vy > 0
+      ) {
+        const hitPos = (b.x - (p.x + p.width / 2)) / (p.width / 2);
+        b.vx = hitPos * 6;
+        b.vy = -Math.max(3.6, Math.abs(b.vy));
+        b.y = p.y - b.radius - 1;
+      }
+    }
+
+    function reflectFromBricks() {
+      const b = state.ball;
+      for (const brick of state.bricks) {
+        if (!brick.alive) continue;
+        if (
+          b.x + b.radius > brick.x &&
+          b.x - b.radius < brick.x + brick.width &&
+          b.y + b.radius > brick.y &&
+          b.y - b.radius < brick.y + brick.height
+        ) {
+          const overlapLeft = b.x + b.radius - brick.x;
+          const overlapRight = brick.x + brick.width - (b.x - b.radius);
+          const overlapTop = b.y + b.radius - brick.y;
+          const overlapBottom = brick.y + brick.height - (b.y - b.radius);
+          const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
+
+          if (minOverlap === overlapLeft || minOverlap === overlapRight) {
+            b.vx *= -1;
+          } else {
+            b.vy *= -1;
+          }
+
+          brick.hp -= 1;
+          if (brick.hp <= 0) {
+            brick.alive = false;
+            state.score += 100;
+          } else {
+            state.score += 40;
+          }
+          updateHud();
+          break;
+        }
+      }
+    }
+
+    function updateBall() {
+      const b = state.ball;
+      b.x += b.vx * b.speedScale;
+      b.y += b.vy * b.speedScale;
+
+      if (b.x - b.radius <= 0) {
+        b.x = b.radius;
+        b.vx *= -1;
+      } else if (b.x + b.radius >= canvas.width) {
+        b.x = canvas.width - b.radius;
+        b.vx *= -1;
+      }
+
+      if (b.y - b.radius <= 0) {
+        b.y = b.radius;
+        b.vy *= -1;
+      }
+
+      reflectFromPaddle();
+      reflectFromBricks();
+
+      if (b.y - b.radius > canvas.height) {
+        state.lives -= 1;
+        updateHud();
+        if (state.lives <= 0) {
+          state.gameOver = true;
+          state.running = false;
+        }
+        resetBallAndPaddle();
+      }
+
+      const leftBricks = state.bricks.some((it) => it.alive);
+      if (!leftBricks) {
+        if (state.level < state.maxLevel) {
+          state.level += 1;
+          updateHud();
+          initBricks(state.level);
+          resetBallAndPaddle();
+          state.running = false;
+        } else {
+          state.win = true;
+          state.running = false;
+        }
+      }
+    }
+
+    function drawScene() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawBricks();
+      drawPaddle();
+      drawBall();
+      drawOverlay();
+    }
+
+    function tick() {
+      movePaddle();
+      if (state.running && !state.gameOver && !state.win) {
+        updateBall();
+      }
+      drawScene();
+      requestAnimationFrame(tick);
+    }
+
+    document.addEventListener('keydown', (e) => {
+      state.keys.add(e.code);
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (state.gameOver || state.win) {
+          resetGame();
+          return;
+        }
+        state.running = !state.running;
+      }
+    });
+
+    document.addEventListener('keyup', (e) => state.keys.delete(e.code));
+
+    canvas.addEventListener('pointermove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
+      state.paddle.x = clamp(x - state.paddle.width / 2, 0, canvas.width - state.paddle.width);
+    });
+
+    resetGame();
+    tick();
+  </script>
+</body>
+</html>
